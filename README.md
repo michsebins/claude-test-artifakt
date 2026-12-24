@@ -23,6 +23,12 @@ Scans (JPG, PNG, WEBP, PDF) in den Ordner `scans` legen, dann:
 python notizen_zu_text.py scans texte
 ```
 
+Nur die erste Seite eines PDFs testen:
+
+```
+python notizen_zu_text.py scans texte/test --max-seiten 1
+```
+
 Zum Vergleich mit dem OCR-Modell:
 
 ```

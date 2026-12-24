@@ -104,6 +104,8 @@ def main():
                    help="Standard: glm-flash-latest, Alternative: deepseek-ocr-2")
     p.add_argument("--url", type=lokale_url, default="http://127.0.0.1:8080/v1")
     p.add_argument("--timeout", type=int, default=300, help="Sekunden pro Seite")
+    p.add_argument("--max-seiten", type=int, metavar="N",
+                   help="pro PDF nur die ersten N Seiten umwandeln")
     p.add_argument("--neu", action="store_true", help="vorhandene Texte überschreiben")
     a = p.parse_args()
 
@@ -128,8 +130,14 @@ def main():
             continue
         start = time.monotonic()
         try:
-            texte = [transkribiere(a.url, a.modell, mime, daten, a.timeout)
-                     for mime, daten in seiten(datei)]
+            texte = []
+            for n, (mime, daten) in enumerate(seiten(datei), 1):
+                if a.max_seiten and n > a.max_seiten:
+                    print(f"        nur die ersten {a.max_seiten} Seiten umgewandelt")
+                    break
+                print(f"...     {datei.name}, Seite {n} ({len(daten) / 1e6:.1f} MB)",
+                      flush=True)
+                texte.append(transkribiere(a.url, a.modell, mime, daten, a.timeout))
             if len(texte) > 1:
                 texte = [f"--- Seite {n} ---\n{t}" for n, t in enumerate(texte, 1)]
             ziel.write_text("\n\n".join(texte) + "\n", encoding="utf-8")
