@@ -8,11 +8,13 @@ import argparse
 import base64
 import io
 import json
+import re
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import date
 from pathlib import Path
 
 MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -103,6 +105,15 @@ def transkribiere(url, modell, mime, daten, timeout):
     return text
 
 
+def als_obsidian(text, quelle):
+    """Macht aus dem Text eine Obsidian-Notiz mit Eigenschaften und Aufgaben."""
+    text = re.sub(r"^([ \t]*)(?:[-*][ \t]+)?☐[ \t]*", r"\1- [ ] ", text, flags=re.M)
+    text = re.sub(r"^([ \t]*)(?:[-*][ \t]+)?[☑☒][ \t]*", r"\1- [x] ", text, flags=re.M)
+    text = re.sub(r"^--- Seite (\d+) ---$", r"## Seite \1", text, flags=re.M)
+    return (f"---\nquelle: {json.dumps(quelle, ensure_ascii=False)}\n"
+            f"importiert: {date.today().isoformat()}\ntags:\n  - handschrift\n---\n\n{text}")
+
+
 def main():
     p = argparse.ArgumentParser(description="Notiz-Scans per Privatemode in Text umwandeln")
     p.add_argument("eingang", type=Path, help="Ordner mit PNG, JPG, WEBP oder PDF")
@@ -113,6 +124,8 @@ def main():
     p.add_argument("--timeout", type=int, default=300, help="Sekunden pro Seite")
     p.add_argument("--max-seiten", type=int, metavar="N",
                    help="pro PDF nur die ersten N Seiten umwandeln")
+    p.add_argument("--obsidian", action="store_true",
+                   help="Markdown für Obsidian schreiben; nimmt auch fertige .txt als Eingang")
     p.add_argument("--neu", action="store_true", help="vorhandene Texte überschreiben")
     a = p.parse_args()
 
@@ -126,19 +139,25 @@ def main():
 
     fertig = vorhanden = fehler = 0
     for datei in dateien:
-        if datei.suffix.lower() not in {*MIME, ".pdf"}:
+        fertiger_text = a.obsidian and datei.suffix.lower() == ".txt"
+        if not fertiger_text and datei.suffix.lower() not in {*MIME, ".pdf"}:
             print(f"FEHLER  {datei.name}: Format nicht unterstützt (bitte JPG oder PNG)")
             fehler += 1
             continue
-        ziel = a.ausgang / (datei.name + ".txt")
+        quelle = Path(datei.stem if fertiger_text else datei.name)
+        if a.obsidian:
+            endung = f" ({quelle.suffix[1:]})" if quelle.suffix else ""
+            ziel = a.ausgang / f"{quelle.stem}{endung}.md"
+        else:
+            ziel = a.ausgang / (datei.name + ".txt")
         if ziel.exists() and not a.neu:
             print(f"da      {ziel.name}")
             vorhanden += 1
             continue
         start = time.monotonic()
         try:
-            texte = []
-            for n, (mime, daten) in enumerate(seiten(datei), 1):
+            texte = [datei.read_text(encoding="utf-8-sig").strip()] if fertiger_text else []
+            for n, (mime, daten) in enumerate([] if fertiger_text else seiten(datei), 1):
                 if a.max_seiten and n > a.max_seiten:
                     print(f"        nur die ersten {a.max_seiten} Seiten umgewandelt")
                     break
@@ -147,8 +166,11 @@ def main():
                 texte.append(transkribiere(a.url, a.modell, mime, daten, a.timeout))
             if len(texte) > 1:
                 texte = [f"--- Seite {n} ---\n{t}" for n, t in enumerate(texte, 1)]
-            ziel.write_text("\n\n".join(texte) + "\n", encoding="utf-8")
-        except (Fehler, OSError) as e:
+            ergebnis = "\n\n".join(texte) + "\n"
+            if a.obsidian:
+                ergebnis = als_obsidian(ergebnis, quelle.name)
+            ziel.write_text(ergebnis, encoding="utf-8")
+        except (Fehler, OSError, UnicodeDecodeError) as e:
             print(f"FEHLER  {datei.name}: {e}")
             fehler += 1
             continue

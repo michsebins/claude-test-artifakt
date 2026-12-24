@@ -39,5 +39,16 @@ Vorhandene Texte werden übersprungen; `--neu` überschreibt sie, auch von Hand
 korrigierte. Unleserliches steht als `[unleserlich]` oder `[?]` im Text (nur beim
 Standardmodell). Trotzdem immer gegenlesen, vor allem Namen, Daten und Zahlen.
 
+## Nach Obsidian
+
+Korrigierte Texte als Markdown in den Vault schreiben (ohne API-Aufruf):
+
+```
+python notizen_zu_text.py texte "PFAD/ZUM/VAULT/Handschrift" --obsidian
+```
+
+`☐` wird zu einer Obsidian-Aufgabe. Mit `scans` statt `texte` geht es direkt vom
+Scan in den Vault. Vorhandene Notizen bleiben ohne `--neu` unverändert.
+
 `scans/` und `texte/` sind von Git ausgeschlossen. Notizen nicht einchecken.
 Doku: https://docs.privatemode.ai/getting-started/api/
