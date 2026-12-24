@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Wandelt gescannte Notizseiten über den lokalen Privatemode-Proxy in Text um.
+
+Aufruf:  python notizen_zu_text.py scans texte
+Braucht nur Python ab 3.9; für PDF zusätzlich: pip install pypdfium2 pillow
+"""
+import argparse
+import base64
+import io
+import json
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+        ".webp": "image/webp"}
+PROMPT = """Transkribiere diese handschriftliche Notizseite wortgetreu. Die Sprache ist meist Deutsch.
+- Behalte Zeilen, Absätze und Listen bei.
+- Übernimm die Zeichen ☐ (Aufgabe), ! (wichtig) und ? (offene Frage).
+- Rate nicht: Schreibe [unleserlich] für unlesbare Stellen und [?] hinter unsichere Wörter.
+- Beschreibe Skizzen kurz in eckigen Klammern.
+- Gib nur die Transkription aus, ohne Einleitung oder Kommentar."""
+# Das OCR-Modell erwartet laut Privatemode-Doku genau diesen kurzen Prompt.
+OCR_PROMPT = "Free OCR."
+
+# System-Proxys umgehen: Die Bilder dürfen nur an den lokalen Proxy gehen.
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+class Fehler(Exception):
+    pass
+
+
+def lokale_url(url):
+    teile = urllib.parse.urlsplit(url)
+    if teile.scheme not in ("http", "https") or teile.hostname not in (
+            "localhost", "127.0.0.1", "::1"):
+        raise argparse.ArgumentTypeError(
+            "nur localhost ist erlaubt, denn erst der Privatemode-Proxy verschlüsselt")
+    return url.rstrip("/")
+
+
+def seiten(datei):
+    """Liefert (MIME-Typ, Bilddaten) für jede Seite der Datei."""
+    if datei.suffix.lower() != ".pdf":
+        yield MIME[datei.suffix.lower()], datei.read_bytes()
+        return
+    try:
+        import pypdfium2
+        import PIL  # noqa: F401
+    except ImportError:
+        raise Fehler("für PDF bitte installieren: pip install pypdfium2 pillow")
+    try:
+        pdf = pypdfium2.PdfDocument(datei)
+    except pypdfium2.PdfiumError as e:
+        raise Fehler(f"PDF nicht lesbar: {e}")
+    with pdf:
+        for seite in pdf:
+            puffer = io.BytesIO()
+            seite.render(scale=200 / 72).to_pil().convert("RGB").save(
+                puffer, "JPEG", quality=90)
+            yield "image/jpeg", puffer.getvalue()
+
+
+def transkribiere(url, modell, mime, daten, timeout):
+    prompt = OCR_PROMPT if "ocr" in modell.lower() else PROMPT
+    bild = f"data:{mime};base64,{base64.b64encode(daten).decode()}"
+    body = json.dumps({
+        "model": modell,
+        "temperature": 0,
+        "messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": bild}},
+            {"type": "text", "text": prompt},
+        ]}],
+    }).encode()
+    anfrage = urllib.request.Request(
+        url + "/chat/completions", body, {"Content-Type": "application/json"})
+    try:
+        with OPENER.open(anfrage, timeout=timeout) as antwort:
+            wahl = json.load(antwort)["choices"][0]
+        text = (wahl["message"]["content"] or "").strip()
+    except urllib.error.HTTPError as e:
+        detail = e.read(500).decode("utf-8", "replace").strip()
+        raise Fehler(f"HTTP {e.code}: {detail}")
+    except OSError as e:
+        raise Fehler(f"keine Antwort von {url} ({e}). Läuft der Privatemode-Proxy?")
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise Fehler("unerwartete Antwort vom Server")
+    if wahl.get("finish_reason") == "length":
+        raise Fehler("Antwort wurde abgeschnitten, Seite nicht gespeichert")
+    if not text:
+        raise Fehler("leere Antwort")
+    return text
+
+
+def main():
+    p = argparse.ArgumentParser(description="Notiz-Scans per Privatemode in Text umwandeln")
+    p.add_argument("eingang", type=Path, help="Ordner mit PNG, JPG, WEBP oder PDF")
+    p.add_argument("ausgang", type=Path, help="Ordner für die Textdateien")
+    p.add_argument("--modell", default="glm-flash-latest",
+                   help="Standard: glm-flash-latest, Alternative: deepseek-ocr-2")
+    p.add_argument("--url", type=lokale_url, default="http://127.0.0.1:8080/v1")
+    p.add_argument("--timeout", type=int, default=300, help="Sekunden pro Seite")
+    p.add_argument("--neu", action="store_true", help="vorhandene Texte überschreiben")
+    a = p.parse_args()
+
+    if not a.eingang.is_dir():
+        p.error(f"Ordner nicht gefunden: {a.eingang}")
+    dateien = sorted(d for d in a.eingang.iterdir()
+                     if d.is_file() and not d.name.startswith("."))
+    if not dateien:
+        p.error(f"keine Dateien in {a.eingang}")
+    a.ausgang.mkdir(parents=True, exist_ok=True)
+
+    fertig = vorhanden = fehler = 0
+    for datei in dateien:
+        if datei.suffix.lower() not in {*MIME, ".pdf"}:
+            print(f"FEHLER  {datei.name}: Format nicht unterstützt (bitte JPG oder PNG)")
+            fehler += 1
+            continue
+        ziel = a.ausgang / (datei.name + ".txt")
+        if ziel.exists() and not a.neu:
+            print(f"da      {ziel.name}")
+            vorhanden += 1
+            continue
+        start = time.monotonic()
+        try:
+            texte = [transkribiere(a.url, a.modell, mime, daten, a.timeout)
+                     for mime, daten in seiten(datei)]
+            if len(texte) > 1:
+                texte = [f"--- Seite {n} ---\n{t}" for n, t in enumerate(texte, 1)]
+            ziel.write_text("\n\n".join(texte) + "\n", encoding="utf-8")
+        except (Fehler, OSError) as e:
+            print(f"FEHLER  {datei.name}: {e}")
+            fehler += 1
+            continue
+        print(f"ok      {ziel.name} ({time.monotonic() - start:.0f} s)")
+        fertig += 1
+    print(f"\n{fertig} umgewandelt, {vorhanden} schon vorhanden, {fehler} Fehler")
+    return 1 if fehler else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

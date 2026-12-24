@@ -1,0 +1,6 @@
+# Notizen und Zugangsdaten nie einchecken
+/scans/
+/texte/
+*.key
+.env
+__pycache__/
