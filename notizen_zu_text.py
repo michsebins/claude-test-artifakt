@@ -118,6 +118,43 @@ def als_obsidian(text, quelle):
             f"importiert: {date.today().isoformat()}\ngeprüft: false\ntags:\n  - handschrift\n---\n\n{text}")
 
 
+def speichere(ziel, text):
+    # Erst daneben schreiben, dann tauschen: Ein Abbruch zerstört keine Notiz.
+    tmp = ziel.with_name(ziel.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    tmp.replace(ziel)
+
+
+def lege_bilder_ab(notiz, bilder):
+    """Speichert die Seitenbilder im Unterordner Scans, liefert die Obsidian-Links."""
+    ordner = notiz.parent / "Scans"
+    ordner.mkdir(exist_ok=True)
+    links = []
+    for n, (mime, daten) in enumerate(bilder, 1):
+        # Diese Zeichen haben in Obsidian-Links eine Sonderbedeutung.
+        stamm = re.sub(r"[#|^\[\]]", "_", notiz.stem)
+        name = f"{stamm} S{n}.{mime.split('/')[1].replace('jpeg', 'jpg')}"
+        (ordner / name).write_bytes(daten)
+        links.append(f"![[{name}|700]]")
+    return links
+
+
+def mit_bildern(text, links):
+    """Fügt jedes Bild unter seiner Seitenüberschrift ein; sonst bleibt alles gleich."""
+    for n, link in enumerate(links, 1):
+        if link.split("|")[0] in text:
+            continue
+        kopf = re.search(rf"^## Seite {n}[ \t]*$", text, flags=re.M)
+        if not kopf and len(links) == 1:
+            kopf = re.match(r"---\n.*?\n---(?=\n)", text, flags=re.S)
+        if kopf:
+            text = f"{text[:kopf.end()]}\n{link}\n{text[kopf.end():]}"
+        else:
+            text = f"{text.rstrip()}\n\n{link}\n"
+    return text
+
+
 def obsidian_ziel():
     try:
         pfad = ZIEL_DATEI.read_text(encoding="utf-8-sig").strip().strip('"')
@@ -147,14 +184,20 @@ def main():
                    help="pro PDF nur die ersten N Seiten umwandeln")
     p.add_argument("--obsidian", action="store_true",
                    help="Markdown für Obsidian schreiben; nimmt auch fertige .txt als Eingang")
+    p.add_argument("--bilder-nachtragen", action="store_true",
+                   help="Scans in vorhandene Obsidian-Notizen einfügen, Text bleibt")
     p.add_argument("--neu", action="store_true", help="vorhandene Texte überschreiben")
     a = p.parse_args()
+    if a.bilder_nachtragen and a.neu:
+        p.error("--bilder-nachtragen und --neu schließen sich aus")
     if a.ausgang is None:
         try:
             a.ausgang = obsidian_ziel()
         except Fehler as e:
             p.error(str(e))
         a.obsidian = True
+    if a.bilder_nachtragen and not a.obsidian:
+        p.error("--bilder-nachtragen geht nur mit Obsidian-Ziel")
 
     if not a.eingang.is_dir():
         p.error(f"Ordner nicht gefunden: {a.eingang}")
@@ -177,6 +220,25 @@ def main():
             ziel = a.ausgang / f"{quelle.stem}{endung}.md"
         else:
             ziel = a.ausgang / (datei.name + ".txt")
+        if a.bilder_nachtragen:
+            if fertiger_text:
+                continue
+            if not ziel.exists():
+                print(f"fehlt   {ziel.name}: keine Notiz, übersprungen")
+                continue
+            try:
+                alt = ziel.read_text(encoding="utf-8")
+                neu = mit_bildern(alt, lege_bilder_ab(ziel, seiten(datei)))
+                if neu != alt:
+                    speichere(ziel, neu)
+            except (Fehler, OSError, UnicodeDecodeError) as e:
+                print(f"FEHLER  {datei.name}: {e}")
+                fehler += 1
+                continue
+            print(f"{'Bild +' if neu != alt else 'da    '}  {ziel.name}")
+            fertig += neu != alt
+            vorhanden += neu == alt
+            continue
         if ziel.exists() and not a.neu:
             print(f"da      {ziel.name}")
             vorhanden += 1
@@ -184,26 +246,30 @@ def main():
         start = time.monotonic()
         try:
             texte = [datei.read_text(encoding="utf-8-sig").strip()] if fertiger_text else []
+            bilder = []
             for n, (mime, daten) in enumerate([] if fertiger_text else seiten(datei), 1):
                 if a.max_seiten and n > a.max_seiten:
                     print(f"        nur die ersten {a.max_seiten} Seiten umgewandelt")
                     break
                 print(f"...     {datei.name}, Seite {n} ({len(daten) / 1e6:.1f} MB)",
                       flush=True)
+                bilder.append((mime, daten))
                 texte.append(transkribiere(a.url, a.modell, mime, daten, a.timeout))
             if len(texte) > 1:
                 texte = [f"--- Seite {n} ---\n{t}" for n, t in enumerate(texte, 1)]
             ergebnis = "\n\n".join(texte) + "\n"
             if a.obsidian:
                 ergebnis = als_obsidian(ergebnis, quelle.name)
-            ziel.write_text(ergebnis, encoding="utf-8")
+                if bilder:
+                    ergebnis = mit_bildern(ergebnis, lege_bilder_ab(ziel, bilder))
+            speichere(ziel, ergebnis)
         except (Fehler, OSError, UnicodeDecodeError) as e:
             print(f"FEHLER  {datei.name}: {e}")
             fehler += 1
             continue
         print(f"ok      {ziel.name} ({time.monotonic() - start:.0f} s)")
         fertig += 1
-    print(f"\n{fertig} umgewandelt, {vorhanden} schon vorhanden, {fehler} Fehler")
+    print(f"\n{fertig} {'ergänzt' if a.bilder_nachtragen else 'umgewandelt'}, {vorhanden} schon vorhanden, {fehler} Fehler")
     return 1 if fehler else 0
 
 

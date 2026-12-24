@@ -52,5 +52,8 @@ Aus jedem Scan wird eine Notiz mit dem Feld `geprüft: false` zum Abhaken nach d
 Korrigieren. `☐` wird zu einer Aufgabe. Vorhandene Notizen bleiben unverändert;
 `--neu` überschreibt sie samt Korrekturen.
 
+Über jedem Seitentext steht das Bild der Seite (Kopie im Unterordner `Scans`).
+In ältere Notizen fügt `--bilder-nachtragen` die Bilder ein, ohne den Text zu ändern.
+
 `scans/` und `texte/` sind von Git ausgeschlossen. Notizen nicht einchecken.
 Doku: https://docs.privatemode.ai/getting-started/api/
