@@ -55,5 +55,8 @@ Korrigieren. `☐` wird zu einer Aufgabe. Vorhandene Notizen bleiben unveränder
 Über jedem Seitentext steht das Bild der Seite (Kopie im Unterordner `Scans`).
 In ältere Notizen fügt `--bilder-nachtragen` die Bilder ein, ohne den Text zu ändern.
 
+Ist die Notiz gespeichert, wandert der Scan nach `scans/erledigt`. Gelöscht wird
+nichts; den Ordner nach dem Korrigieren selbst leeren.
+
 `scans/` und `texte/` sind von Git ausgeschlossen. Notizen nicht einchecken.
 Doku: https://docs.privatemode.ai/getting-started/api/

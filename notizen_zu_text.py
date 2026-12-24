@@ -126,6 +126,19 @@ def speichere(ziel, text):
     tmp.replace(ziel)
 
 
+def nach_erledigt(datei):
+    """Verschiebt den Scan nach erledigt, ohne dort etwas zu überschreiben."""
+    ordner = datei.parent / "erledigt"
+    try:
+        ordner.mkdir(exist_ok=True)
+        ziel, n = ordner / datei.name, 2
+        while ziel.exists():
+            ziel, n = ordner / f"{datei.stem} ({n}){datei.suffix}", n + 1
+        datei.rename(ziel)
+    except OSError as e:
+        print(f"        Scan konnte nicht verschoben werden: {e}")
+
+
 def lege_bilder_ab(notiz, bilder):
     """Speichert die Seitenbilder im Unterordner Scans, liefert die Obsidian-Links."""
     ordner = notiz.parent / "Scans"
@@ -236,6 +249,7 @@ def main():
                 fehler += 1
                 continue
             print(f"{'Bild +' if neu != alt else 'da    '}  {ziel.name}")
+            nach_erledigt(datei)
             fertig += neu != alt
             vorhanden += neu == alt
             continue
@@ -245,11 +259,13 @@ def main():
             continue
         start = time.monotonic()
         try:
+            gekuerzt = False
             texte = [datei.read_text(encoding="utf-8-sig").strip()] if fertiger_text else []
             bilder = []
             for n, (mime, daten) in enumerate([] if fertiger_text else seiten(datei), 1):
                 if a.max_seiten and n > a.max_seiten:
                     print(f"        nur die ersten {a.max_seiten} Seiten umgewandelt")
+                    gekuerzt = True
                     break
                 print(f"...     {datei.name}, Seite {n} ({len(daten) / 1e6:.1f} MB)",
                       flush=True)
@@ -268,6 +284,8 @@ def main():
             fehler += 1
             continue
         print(f"ok      {ziel.name} ({time.monotonic() - start:.0f} s)")
+        if a.obsidian and not fertiger_text and not gekuerzt:
+            nach_erledigt(datei)
         fertig += 1
     print(f"\n{fertig} {'ergänzt' if a.bilder_nachtragen else 'umgewandelt'}, {vorhanden} schon vorhanden, {fehler} Fehler")
     return 1 if fehler else 0
