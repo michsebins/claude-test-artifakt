@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Wandelt gescannte Notizseiten über den lokalen Privatemode-Proxy in Text um.
 
-Aufruf:  python notizen_zu_text.py scans texte
+Aufruf:  python notizen_zu_text.py               (scans -> Obsidian-Ordner aus ziel.txt)
+         python notizen_zu_text.py scans texte   (scans -> Textdateien)
 Braucht nur Python ab 3.9; für PDF zusätzlich: pip install pypdfium2 pillow
 """
 import argparse
@@ -27,6 +28,9 @@ PROMPT = """Transkribiere diese handschriftliche Notizseite wortgetreu. Die Spra
 - Gib nur die Transkription aus, ohne Einleitung oder Kommentar."""
 # Das OCR-Modell erwartet laut Privatemode-Doku genau diesen kurzen Prompt.
 OCR_PROMPT = "Free OCR."
+
+HIER = Path(__file__).resolve().parent
+ZIEL_DATEI = HIER / "ziel.txt"  # enthält den Pfad zum Obsidian-Ordner
 
 # System-Proxys umgehen: Die Bilder dürfen nur an den lokalen Proxy gehen.
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -111,13 +115,30 @@ def als_obsidian(text, quelle):
     text = re.sub(r"^([ \t]*)(?:[-*][ \t]+)?[☑☒][ \t]*", r"\1- [x] ", text, flags=re.M)
     text = re.sub(r"^--- Seite (\d+) ---$", r"## Seite \1", text, flags=re.M)
     return (f"---\nquelle: {json.dumps(quelle, ensure_ascii=False)}\n"
-            f"importiert: {date.today().isoformat()}\ntags:\n  - handschrift\n---\n\n{text}")
+            f"importiert: {date.today().isoformat()}\ngeprüft: false\ntags:\n  - handschrift\n---\n\n{text}")
+
+
+def obsidian_ziel():
+    try:
+        pfad = ZIEL_DATEI.read_text(encoding="utf-8-sig").strip().strip('"')
+    except FileNotFoundError:
+        raise Fehler(f"{ZIEL_DATEI} fehlt. Dort muss der Pfad zum Obsidian-Ordner stehen.")
+    except UnicodeDecodeError:
+        raise Fehler(f"{ZIEL_DATEI} bitte als UTF-8 speichern")
+    ziel = Path(pfad)
+    if not pfad or not ziel.is_absolute():
+        raise Fehler(f"in {ZIEL_DATEI} muss ein vollständiger Pfad stehen")
+    if not ziel.parent.is_dir():
+        raise Fehler(f"Vault nicht gefunden: {ziel.parent}. Pfad in {ZIEL_DATEI} prüfen.")
+    return ziel
 
 
 def main():
     p = argparse.ArgumentParser(description="Notiz-Scans per Privatemode in Text umwandeln")
-    p.add_argument("eingang", type=Path, help="Ordner mit PNG, JPG, WEBP oder PDF")
-    p.add_argument("ausgang", type=Path, help="Ordner für die Textdateien")
+    p.add_argument("eingang", type=Path, nargs="?", default=HIER / "scans",
+                   help="Ordner mit PNG, JPG, WEBP oder PDF (Standard: scans)")
+    p.add_argument("ausgang", type=Path, nargs="?",
+                   help="Zielordner (Standard: Obsidian-Ordner aus ziel.txt)")
     p.add_argument("--modell", default="glm-flash-latest",
                    help="Standard: glm-flash-latest, Alternative: deepseek-ocr-2")
     p.add_argument("--url", type=lokale_url, default="http://127.0.0.1:8080/v1")
@@ -128,6 +149,12 @@ def main():
                    help="Markdown für Obsidian schreiben; nimmt auch fertige .txt als Eingang")
     p.add_argument("--neu", action="store_true", help="vorhandene Texte überschreiben")
     a = p.parse_args()
+    if a.ausgang is None:
+        try:
+            a.ausgang = obsidian_ziel()
+        except Fehler as e:
+            p.error(str(e))
+        a.obsidian = True
 
     if not a.eingang.is_dir():
         p.error(f"Ordner nicht gefunden: {a.eingang}")
