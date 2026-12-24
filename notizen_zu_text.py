@@ -68,23 +68,30 @@ def seiten(datei):
 def transkribiere(url, modell, mime, daten, timeout):
     prompt = OCR_PROMPT if "ocr" in modell.lower() else PROMPT
     bild = f"data:{mime};base64,{base64.b64encode(daten).decode()}"
-    body = json.dumps({
+    inhalt = {
         "model": modell,
         "temperature": 0,
+        "max_tokens": 8000,  # bremst Endlosschleifen, reicht für jede Notizseite
         "messages": [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": bild}},
             {"type": "text", "text": prompt},
         ]}],
-    }).encode()
+    }
+    if modell.lower().startswith("glm"):
+        # GLM denkt sonst mit Stufe "max" nach und braucht Minuten pro Seite.
+        inhalt["reasoning_effort"] = "none"
     anfrage = urllib.request.Request(
-        url + "/chat/completions", body, {"Content-Type": "application/json"})
+        url + "/chat/completions", json.dumps(inhalt).encode(), {"Content-Type": "application/json"})
     try:
         with OPENER.open(anfrage, timeout=timeout) as antwort:
             wahl = json.load(antwort)["choices"][0]
-        text = (wahl["message"]["content"] or "").strip()
+        # Falls doch Denktext im Ergebnis landet: nur den Teil danach behalten.
+        text = (wahl["message"]["content"] or "").rpartition("</think>")[2].strip()
     except urllib.error.HTTPError as e:
         detail = e.read(500).decode("utf-8", "replace").strip()
         raise Fehler(f"HTTP {e.code}: {detail}")
+    except TimeoutError:
+        raise Fehler(f"nach {timeout} s keine Antwort, Seite abgebrochen")
     except OSError as e:
         raise Fehler(f"keine Antwort von {url} ({e}). Läuft der Privatemode-Proxy?")
     except (ValueError, KeyError, IndexError, TypeError):
